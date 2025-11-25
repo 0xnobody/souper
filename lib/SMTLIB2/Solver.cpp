@@ -14,7 +14,9 @@
 
 #define DEBUG_TYPE "souper"
 
+#include "souper/SMTLIB2/Solver.h"
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/Optional.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/Statistic.h"
 #include "llvm/ADT/StringRef.h"
@@ -22,15 +24,14 @@
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Program.h"
 #include "llvm/Support/raw_ostream.h"
-#include "souper/SMTLIB2/Solver.h"
 #include <fcntl.h>
 #include <stdio.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/types.h>
-#include <unistd.h>
 #include <system_error>
+#include <unistd.h>
 
 using namespace llvm;
 using namespace souper;
@@ -136,7 +137,7 @@ struct SMTLIBParser {
 
     unsigned Width = WidthChar - '0';
     while (Begin != End && *Begin >= '0' && *Begin <= '9')
-      Width = Width*10 + (*Begin++ - '0');
+      Width = Width * 10 + (*Begin++ - '0');
 
     if (!consumeExpected(')', ErrStr))
       return APInt();
@@ -148,13 +149,13 @@ struct SMTLIBParser {
     ErrStr.clear();
     const char *NumBegin = Begin;
     while (Begin != End && ((*Begin >= '0' && *Begin <= '9') ||
-           (*Begin >= 'a' && *Begin <= 'f') ||
-           (*Begin >= 'A' && *Begin <= 'F')))
+                            (*Begin >= 'a' && *Begin <= 'f') ||
+                            (*Begin >= 'A' && *Begin <= 'F')))
       ++Begin;
     const char *NumEnd = Begin;
     unsigned Width = NumEnd - NumBegin;
 
-    return APInt(Width*4, StringRef(NumBegin, Width), 16);
+    return APInt(Width * 4, StringRef(NumBegin, Width), 16);
   }
 
   APInt parseModel(std::string &ErrStr) {
@@ -217,9 +218,7 @@ public:
     ArgPtrs.push_back(0);
   }
 
-  std::string getName() const override {
-    return Name;
-  }
+  std::string getName() const override { return Name; }
 
   std::error_code isSatisfiable(StringRef Query, bool &Result,
                                 unsigned NumModels, std::vector<APInt> *Models,
@@ -238,9 +237,8 @@ public:
 
     int OutputFD;
     SmallString<64> OutputPath;
-    if (std::error_code EC =
-            sys::fs::createTemporaryFile("output", "out", OutputFD,
-                                         OutputPath)) {
+    if (std::error_code EC = sys::fs::createTemporaryFile(
+            "output", "out", OutputFD, OutputPath)) {
       ++Errors;
       return EC;
     }
@@ -300,10 +298,9 @@ public:
     }
     }
   }
-
 };
 
-}
+} // namespace
 
 SolverProgram souper::makeExternalSolverProgram(StringRef Path) {
   std::string PathStr = Path.str();
@@ -314,7 +311,7 @@ SolverProgram souper::makeExternalSolverProgram(StringRef Path) {
     ArgPtrs.push_back(PathStr);
     ArgPtrs.insert(ArgPtrs.end(), Args.begin(), Args.end());
     Optional<StringRef> Redirects[] = {RedirectIn, RedirectOut, RedirectErr};
-    return sys::ExecuteAndWait(PathStr, ArgPtrs, None, Redirects, Timeout);
+    return sys::ExecuteAndWait(PathStr, ArgPtrs, {}, Redirects, Timeout);
   };
 }
 
@@ -326,22 +323,29 @@ SolverProgram souper::makeInternalSolverProgram(int MainPtr(int argc,
     int pid = fork();
     if (pid == 0) {
       int InFD = open(RedirectIn.str().c_str(), O_RDONLY);
-      if (InFD == -1) _exit(1);
+      if (InFD == -1)
+        _exit(1);
       int OutFD = open(RedirectOut.str().c_str(), O_WRONLY);
-      if (OutFD == -1) _exit(1);
+      if (OutFD == -1)
+        _exit(1);
       int ErrFD = open(RedirectErr.str().c_str(), O_WRONLY);
-      if (ErrFD == -1) _exit(1);
+      if (ErrFD == -1)
+        _exit(1);
 
       close(STDIN_FILENO);
       close(STDOUT_FILENO);
       close(STDERR_FILENO);
 
-      if (dup2(InFD, STDIN_FILENO) == -1) _exit(1);
-      if (dup2(OutFD, STDOUT_FILENO) == -1) _exit(1);
-      if (dup2(ErrFD, STDERR_FILENO) == -1) _exit(1);
+      if (dup2(InFD, STDIN_FILENO) == -1)
+        _exit(1);
+      if (dup2(OutFD, STDOUT_FILENO) == -1)
+        _exit(1);
+      if (dup2(ErrFD, STDERR_FILENO) == -1)
+        _exit(1);
 
       rlimit rlim;
-      if (getrlimit(RLIMIT_NOFILE, &rlim) == -1) _exit(1);
+      if (getrlimit(RLIMIT_NOFILE, &rlim) == -1)
+        _exit(1);
 
       for (unsigned fd = 3; fd != rlim.rlim_cur; ++fd) {
         close(fd);
@@ -359,7 +363,7 @@ SolverProgram souper::makeInternalSolverProgram(int MainPtr(int argc,
     } else {
       sys::ProcessInfo PI;
       PI.Pid = pid;
-      PI = sys::Wait(PI, Timeout, /*WaitUntilTerminates=*/Timeout == 0);
+      PI = sys::Wait(PI, Timeout);
       return PI.ReturnCode;
     }
   };

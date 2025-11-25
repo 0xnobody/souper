@@ -8,162 +8,161 @@ if(NOT CMAKE_BUILD_TYPE)
       "Choose the type of build, options are: Debug Release RelWithDebInfo MinSizeRel." FORCE)
 endif()
 
-if (NOT LLVM_BUILD_TYPE)
-  set(LLVM_BUILD_TYPE ${CMAKE_BUILD_TYPE})
+# ============================================================================
+# Configurable paths for external dependencies
+# ============================================================================
+
+set(LLVM_CONFIG_EXECUTABLE "" CACHE FILEPATH "Path to llvm-config")
+set(ALIVE_SRCDIR "" CACHE PATH "Alive2 source directory")
+set(ALIVE_BUILDDIR "" CACHE PATH "Alive2 build directory")
+set(Z3_INSTALL_DIR "" CACHE PATH "Z3 installation directory")
+set(HIREDIS_INSTALL_DIR "" CACHE PATH "hiredis installation directory")
+set(KLEE_INCLUDE_DIR "" CACHE PATH "KLEE include directory")
+set(KLEE_LIBRARY "" CACHE FILEPATH "Path to libkleaverExpr.a")
+set(USE_EXTERNAL_KLEE OFF CACHE BOOL "Use external KLEE library")
+
+# Fallback to third_party if not provided
+if(NOT LLVM_CONFIG_EXECUTABLE)
+  if (NOT LLVM_BUILD_TYPE)
+    set(LLVM_BUILD_TYPE ${CMAKE_BUILD_TYPE})
+  endif()
+  set(LLVM_CONFIG_EXECUTABLE ${CMAKE_SOURCE_DIR}/third_party/llvm-${LLVM_BUILD_TYPE}-install/bin/llvm-config)
 endif()
-set(LLVM_CONFIG_EXECUTABLE ${CMAKE_SOURCE_DIR}/third_party/llvm-${LLVM_BUILD_TYPE}-install/bin/llvm-config)
+
+if(NOT ALIVE_SRCDIR)
+  set(ALIVE_SRCDIR "${CMAKE_SOURCE_DIR}/third_party/alive2")
+endif()
+
+if(NOT ALIVE_BUILDDIR)
+  set(ALIVE_BUILDDIR "${CMAKE_SOURCE_DIR}/third_party/alive2-build")
+endif()
+
 if(NOT EXISTS ${LLVM_CONFIG_EXECUTABLE})
-  message(FATAL_ERROR "llvm-config could not be found!")
+  message(FATAL_ERROR "llvm-config could not be found at: ${LLVM_CONFIG_EXECUTABLE}")
 endif()
 
-execute_process(
-  COMMAND ${LLVM_CONFIG_EXECUTABLE} --includedir
-  OUTPUT_VARIABLE LLVM_INCLUDEDIR
-  OUTPUT_STRIP_TRAILING_WHITESPACE
-)
+# ============================================================================
+# LLVM Configuration
+# ============================================================================
+# Use find_package LLVM instead of llvm-config
+find_package(LLVM 16 REQUIRED CONFIG)
 
-execute_process(
-  COMMAND ${LLVM_CONFIG_EXECUTABLE} --cppflags
-  OUTPUT_VARIABLE LLVM_CXXFLAGS
-  OUTPUT_STRIP_TRAILING_WHITESPACE
-)
+message(STATUS "Found LLVM ${LLVM_PACKAGE_VERSION}")
+message(STATUS "Using LLVMConfig.cmake in: ${LLVM_DIR}")
 
-set(LLVM_CXXFLAGS "${LLVM_CXXFLAGS} -fno-exceptions -fno-rtti -Wno-deprecated-enum-enum-conversion")
+include_directories(${LLVM_INCLUDE_DIRS})
+add_definitions(${LLVM_DEFINITIONS})
 
-execute_process(
-  COMMAND ${LLVM_CONFIG_EXECUTABLE} --libs
-  OUTPUT_VARIABLE LLVM_LIBS
-  OUTPUT_STRIP_TRAILING_WHITESPACE
-)
+# Get LLVM compile flags but NOT the libraries
+set(LLVM_CXXFLAGS "${LLVM_DEFINITIONS} -fno-exceptions -fno-rtti -Wno-deprecated-enum-enum-conversion -std=c++20")
 
-execute_process(
-  COMMAND ${LLVM_CONFIG_EXECUTABLE} --system-libs
-  OUTPUT_VARIABLE LLVM_SYSTEM_LIBS
-  OUTPUT_STRIP_TRAILING_WHITESPACE
-)
-set(LLVM_LIBS "${LLVM_LIBS} ${LLVM_SYSTEM_LIBS}")
-string(STRIP ${LLVM_LIBS} LLVM_LIBS)
+# Static LLVM - link components instead of monolithic library
+message(STATUS "Using LLVM components for static linking")
+llvm_map_components_to_libnames(LLVM_LIBS 
+  support core irreader bitreader mc mcparser option target
+  asmparser profiledata coverage instrumentation
+  objcarcopts transformutils analysis scalaropts instcombine
+  vectorize codegen)
+message(STATUS "LLVM component libraries: ${LLVM_LIBS}")
 
-execute_process(
-  COMMAND ${LLVM_CONFIG_EXECUTABLE} --ldflags
-  OUTPUT_VARIABLE LLVM_LDFLAGS
-  OUTPUT_STRIP_TRAILING_WHITESPACE
-)
+set(LLVM_INCLUDEDIR ${LLVM_INCLUDE_DIRS})
+set(LLVM_BINDIR ${LLVM_TOOLS_BINARY_DIR})
 
-set(PASS_LDFLAGS "${LLVM_LDFLAGS}")
+# ============================================================================
+# Alive2 Configuration
+# ============================================================================
 
-execute_process(
-  COMMAND ${LLVM_CONFIG_EXECUTABLE} --bindir
-  OUTPUT_VARIABLE LLVM_BINDIR
-  OUTPUT_STRIP_TRAILING_WHITESPACE
-)
-
-execute_process(
-  COMMAND ${LLVM_CONFIG_EXECUTABLE} --src-root
-  OUTPUT_VARIABLE LLVM_SRC
-  OUTPUT_STRIP_TRAILING_WHITESPACE
-)
-
-execute_process(
-  COMMAND ${LLVM_CONFIG_EXECUTABLE} --obj-root
-  OUTPUT_VARIABLE LLVM_BUILD
-  OUTPUT_STRIP_TRAILING_WHITESPACE
-)
-
-set(ALIVE_SRCDIR "${CMAKE_SOURCE_DIR}/third_party/alive2")
-set(ALIVE_BUILDDIR "${CMAKE_SOURCE_DIR}/third_party/alive2-build")
-include_directories("${CMAKE_SOURCE_DIR}/third_party")
+include_directories("${ALIVE_SRCDIR}/..")  # Parent dir for #include "alive2/..."
 include_directories("${ALIVE_SRCDIR}")
 
-set(GTEST_CXXFLAGS "-DGTEST_HAS_RTTI=0")
-set(GTEST_INCLUDEDIR "${LLVM_SRC}/utils/unittest/googletest/include")
-set(GTEST_LIBS "-lllvm_gtest_main -lllvm_gtest")
+find_library(ALIVE_IR ir PATHS "${ALIVE_BUILDDIR}" NO_DEFAULT_PATH REQUIRED)
+find_library(ALIVE_SMT smt PATHS "${ALIVE_BUILDDIR}" NO_DEFAULT_PATH REQUIRED)
+find_library(ALIVE_TOOLS tools PATHS "${ALIVE_BUILDDIR}" NO_DEFAULT_PATH REQUIRED)
+find_library(ALIVE_UTIL util PATHS "${ALIVE_BUILDDIR}" NO_DEFAULT_PATH REQUIRED)
 
-set(LLVM_CXXFLAGS "${LLVM_CXXFLAGS} -std=c++20")
+message(STATUS "Alive2 libraries found: ${ALIVE_IR}, ${ALIVE_SMT}, ${ALIVE_TOOLS}, ${ALIVE_UTIL}")
 
-if(${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
-  set(CMAKE_XCODE_ATTRIBUTE_CLANG_CXX_LANGUAGE_STANDARD "c++20")
-  set(LLVM_CXXFLAGS "${LLVM_CXXFLAGS} -fvisibility-inlines-hidden")
-  set(PASS_LDFLAGS "-Wl,-undefined,dynamic_lookup")
+# ============================================================================
+# Z3 Configuration
+# ============================================================================
+
+if(Z3_INSTALL_DIR)
+  set(Z3 "${Z3_INSTALL_DIR}/bin/z3")
+  set(Z3_INCLUDE_DIR "${Z3_INSTALL_DIR}/include")
+  find_library(Z3_LIBRARY z3 PATHS "${Z3_INSTALL_DIR}/lib" NO_DEFAULT_PATH REQUIRED)
+else()
+  set(Z3 "${CMAKE_SOURCE_DIR}/third_party/z3-install/bin/z3")
+  set(Z3_INCLUDE_DIR "${CMAKE_SOURCE_DIR}/third_party/z3-install/include")
+  find_library(Z3_LIBRARY z3 PATHS "${CMAKE_SOURCE_DIR}/third_party/z3-install/lib" NO_DEFAULT_PATH REQUIRED)
 endif()
 
-include_directories(include third_party/klee/include)
-include_directories(include "${CMAKE_BINARY_DIR}/include")
+include_directories(${Z3_INCLUDE_DIR})
+message(STATUS "Z3 library: ${Z3_LIBRARY}")
 
-set(KLEE_EXPR_FILES
-  third_party/klee/lib/Expr/Constraints.cpp
-  third_party/klee/lib/Expr/ExprBuilder.cpp
-  third_party/klee/lib/Expr/Expr.cpp
-  third_party/klee/lib/Expr/ExprEvaluator.cpp
-  third_party/klee/lib/Expr/ExprPPrinter.cpp
-  third_party/klee/lib/Expr/ExprSMTLIBPrinter.cpp
-  third_party/klee/lib/Expr/ExprUtil.cpp
-  third_party/klee/lib/Expr/ExprVisitor.cpp
-  third_party/klee/lib/Expr/Lexer.cpp
-  third_party/klee/lib/Expr/Parser.cpp
-  third_party/klee/lib/Expr/Updates.cpp
-)
+set(ALIVE_LIBRARY ${ALIVE_IR} ${ALIVE_SMT} ${ALIVE_TOOLS} ${ALIVE_UTIL} ${Z3_LIBRARY})
 
-add_library(kleeExpr STATIC
-  ${KLEE_EXPR_FILES}
-)
+# ============================================================================
+# hiredis Configuration
+# ============================================================================
 
-find_path(HIREDIS_INCLUDE_DIR
-  NAMES
-  hiredis/hiredis.h
-  PATHS
-  third_party/hiredis-install/include
-  NO_DEFAULT_PATH)
+if(HIREDIS_INSTALL_DIR)
+  find_path(HIREDIS_INCLUDE_DIR hiredis/hiredis.h PATHS "${HIREDIS_INSTALL_DIR}/include" NO_DEFAULT_PATH REQUIRED)
+  find_library(HIREDIS_LIBRARY hiredis PATHS "${HIREDIS_INSTALL_DIR}/lib" NO_DEFAULT_PATH REQUIRED)
+else()
+  find_path(HIREDIS_INCLUDE_DIR hiredis/hiredis.h PATHS third_party/hiredis-install/include NO_DEFAULT_PATH REQUIRED)
+  find_library(HIREDIS_LIBRARY hiredis PATHS third_party/hiredis-install/lib NO_DEFAULT_PATH REQUIRED)
+endif()
 
 include_directories(${HIREDIS_INCLUDE_DIR}/hiredis)
 
-find_library(HIREDIS_LIBRARY
-  NAMES
-  hiredis
-  PATHS
-  third_party/hiredis-install/lib
-  NO_DEFAULT_PATH)
+# ============================================================================
+# KLEE Configuration
+# ============================================================================
 
-find_library(ALIVE_IR ir PATHS "${ALIVE_BUILDDIR}" NO_DEFAULT_PATH)
-if (ALIVE_IR)
-  message(STATUS "Alive2 IR")
+if(USE_EXTERNAL_KLEE)
+  if(NOT KLEE_INCLUDE_DIR OR NOT KLEE_LIBRARY)
+    message(FATAL_ERROR "USE_EXTERNAL_KLEE is ON but KLEE_INCLUDE_DIR or KLEE_LIBRARY not set")
+  endif()
+  
+  add_library(kleeExpr STATIC IMPORTED)
+  set_target_properties(kleeExpr PROPERTIES
+    IMPORTED_LOCATION "${KLEE_LIBRARY}"
+    INTERFACE_INCLUDE_DIRECTORIES "${KLEE_INCLUDE_DIR}"
+  )
+  include_directories(include "${KLEE_INCLUDE_DIR}")
 else()
-  message(SEND_ERROR "Alive2 libir.a not found")
+  set(KLEE_EXPR_FILES
+    third_party/klee/lib/Expr/Constraints.cpp
+    third_party/klee/lib/Expr/ExprBuilder.cpp
+    third_party/klee/lib/Expr/Expr.cpp
+    third_party/klee/lib/Expr/ExprEvaluator.cpp
+    third_party/klee/lib/Expr/ExprPPrinter.cpp
+    third_party/klee/lib/Expr/ExprSMTLIBPrinter.cpp
+    third_party/klee/lib/Expr/ExprUtil.cpp
+    third_party/klee/lib/Expr/ExprVisitor.cpp
+    third_party/klee/lib/Expr/Lexer.cpp
+    third_party/klee/lib/Expr/Parser.cpp
+    third_party/klee/lib/Expr/Updates.cpp
+  )
+  add_library(kleeExpr STATIC ${KLEE_EXPR_FILES})
+  include_directories(include third_party/klee/include)
 endif()
 
-find_library(ALIVE_SMT smt PATHS "${ALIVE_BUILDDIR}" NO_DEFAULT_PATH)
-if (ALIVE_SMT)
-  message(STATUS "Alive2 SMT")
-else()
-  message(SEND_ERROR "Alive2 libsmt.a not found")
-endif()
+include_directories(include "${CMAKE_BINARY_DIR}/include")
 
-find_library(ALIVE_TOOLS tools PATHS "${ALIVE_BUILDDIR}" NO_DEFAULT_PATH)
-if (ALIVE_TOOLS)
-  message(STATUS "Alive2 TOOLS")
-else()
-  message(SEND_ERROR "Alive2 libtools.a not found")
-endif()
+# ============================================================================
+# GTest Configuration - Use system GTest
+# ============================================================================
 
-find_library(ALIVE_UTIL util PATHS "${ALIVE_BUILDDIR}" NO_DEFAULT_PATH)
-if (ALIVE_UTIL)
-  message(STATUS "Alive2 UTIL")
-else()
-  message(SEND_ERROR "Alive2 libutil.a not found")
-endif()
+set(GTEST_CXXFLAGS "-DGTEST_HAS_RTTI=0")
 
-set(Z3 "${CMAKE_SOURCE_DIR}/third_party/z3-install/bin/z3")
-set(Z3_INCLUDE_DIR "${CMAKE_SOURCE_DIR}/third_party/z3-install/include")
-include_directories(${Z3_INCLUDE_DIR})
+find_package(GTest REQUIRED)
+set(GTEST_LIBS GTest::gtest_main GTest::gtest)
+message(STATUS "Using system GTest: ${GTEST_LIBS}")
 
-find_library(Z3_LIBRARY z3 PATHS "${CMAKE_SOURCE_DIR}/third_party/z3-install/lib" NO_DEFAULT_PATH)
-if (Z3_LIBRARY)
-  message(STATUS "Z3 shared lib: ${Z3_LIBRARY}")
-else()
-  message(SEND_ERROR "Z3 shared lib not found")
-endif()
-
-set(ALIVE_LIBRARY ${ALIVE_IR} ${ALIVE_SMT} ${ALIVE_TOOLS} ${ALIVE_UTIL} ${Z3_LIBRARY})
+# ============================================================================
+# Souper Libraries
+# ============================================================================
 
 set(SOUPER_EXTRACTOR_FILES
   lib/Extractor/Candidates.cpp
@@ -175,18 +174,14 @@ set(SOUPER_EXTRACTOR_FILES
   include/souper/Extractor/Solver.h
 )
 
-add_library(souperExtractor STATIC
-  ${SOUPER_EXTRACTOR_FILES}
-)
+add_library(souperExtractor STATIC ${SOUPER_EXTRACTOR_FILES})
 
 set(SOUPER_KVSTORE_FILES
   lib/KVStore/KVStore.cpp
   include/souper/KVStore/KVStore.h
 )
 
-add_library(souperKVStore STATIC
-  ${SOUPER_KVSTORE_FILES}
-)
+add_library(souperKVStore STATIC ${SOUPER_KVSTORE_FILES})
 
 set(SOUPER_INFER_FILES
   lib/Infer/InstSynthesis.cpp
@@ -206,9 +201,7 @@ set(SOUPER_INFER_FILES
   include/souper/Infer/Preconditions.h
 )
 
-add_library(souperInfer STATIC
-  ${SOUPER_INFER_FILES}
-)
+add_library(souperInfer STATIC ${SOUPER_INFER_FILES})
 
 set(SOUPER_INST_FILES
   lib/Inst/Inst.cpp
@@ -216,27 +209,21 @@ set(SOUPER_INST_FILES
   include/souper/Inst/InstGraph.h
 )
 
-add_library(souperInst STATIC
-  ${SOUPER_INST_FILES}
-)
+add_library(souperInst STATIC ${SOUPER_INST_FILES})
 
 set(SOUPER_PARSER_FILES
   lib/Parser/Parser.cpp
   include/souper/Parser/Parser.h
 )
 
-add_library(souperParser STATIC
-  ${SOUPER_PARSER_FILES}
-)
+add_library(souperParser STATIC ${SOUPER_PARSER_FILES})
 
 set(SOUPER_SMTLIB2_FILES
   lib/SMTLIB2/Solver.cpp
   include/souper/SMTLIB2/Solver.h
 )
 
-add_library(souperSMTLIB2 STATIC
-  ${SOUPER_SMTLIB2_FILES}
-)
+add_library(souperSMTLIB2 STATIC ${SOUPER_SMTLIB2_FILES})
 
 set(SOUPER_TOOL_FILES
   lib/Tool/CandidateMapUtils.cpp
@@ -244,19 +231,14 @@ set(SOUPER_TOOL_FILES
   include/souper/Tool/GetSolver.h.in
 )
 
-add_library(souperTool STATIC
-  ${SOUPER_TOOL_FILES}
-)
+add_library(souperTool STATIC ${SOUPER_TOOL_FILES})
 
 set(SOUPER_CODEGEN_FILES
   lib/Codegen/Codegen.cpp
-  # lib/Codegen/MachineCost.cpp
   include/souper/Codegen/Codegen.h
 )
 
-add_library(souperCodegen STATIC
-  ${SOUPER_CODEGEN_FILES}
-)
+add_library(souperCodegen STATIC ${SOUPER_CODEGEN_FILES})
 
 set(SOUPER_SOURCES
   ${SOUPER_EXTRACTOR_FILES}
@@ -282,65 +264,112 @@ add_library(souperPassProfileAll SHARED
 
 target_compile_definitions(souperPassProfileAll PRIVATE DYNAMIC_PROFILE_ALL=1)
 
-add_executable(souper
-  tools/souper.cpp
-)
+# ============================================================================
+# Executables
+# ============================================================================
 
-add_executable(internal-solver-test
-  tools/internal-solver-test.cpp
-)
-
-add_executable(lexer-test
-  tools/lexer-test.cpp
-)
-
-add_executable(parser-test
-  tools/parser-test.cpp
-)
-
-add_executable(souper-check
-  tools/souper-check.cpp
-)
-
-add_executable(souper-interpret
-  tools/souper-interpret.cpp
-)
-
-add_executable(count-insts
-  tools/count-insts.cpp
-)
-
-add_executable(souper2llvm
-  tools/souper2llvm.cpp
-)
-
-add_executable(extractor_tests
-  unittests/Extractor/ExtractorTests.cpp
-)
-
-add_executable(inst_tests
-  unittests/Inst/InstTests.cpp
-)
-
-add_executable(parser_tests
-  unittests/Parser/ParserTests.cpp
-)
-
-add_executable(codegen_tests
-  unittests/Codegen/CodegenTests.cpp
-)
-
-add_executable(interpreter_tests
+add_executable(souper tools/souper.cpp)
+add_executable(internal-solver-test tools/internal-solver-test.cpp)
+add_executable(lexer-test tools/lexer-test.cpp)
+add_executable(parser-test tools/parser-test.cpp)
+add_executable(souper-check tools/souper-check.cpp)
+add_executable(souper-interpret tools/souper-interpret.cpp)
+add_executable(count-insts tools/count-insts.cpp)
+add_executable(souper2llvm tools/souper2llvm.cpp)
+add_executable(extractor_tests unittests/Extractor/ExtractorTests.cpp)
+add_executable(inst_tests unittests/Inst/InstTests.cpp)
+add_executable(parser_tests unittests/Parser/ParserTests.cpp)
+add_executable(codegen_tests unittests/Codegen/CodegenTests.cpp)
+add_executable(interpreter_tests 
   unittests/Interpreter/InterpreterInfra.cpp
   unittests/Interpreter/InterpreterTests.cpp)
-
-set(LLVM_LDFLAGS "${LLVM_LDFLAGS}")
 
 add_executable(bulk_tests
   unittests/Interpreter/InterpreterInfra.cpp
   utils/gen-xfer-funcs/BulkTests.cpp
   utils/gen-xfer-funcs/Verification.cpp)
 target_include_directories(bulk_tests PUBLIC "${CMAKE_SOURCE_DIR}/unittests/Interpreter")
+
+# ============================================================================
+# Compile Flags
+# ============================================================================
+
+set(SOUPER_LIBRARY_TARGETS
+  souperExtractor souperInfer souperInst souperKVStore souperParser
+  souperSMTLIB2 souperTool souperPass souperPassProfileAll souperCodegen)
+
+set(SOUPER_EXECUTABLE_TARGETS
+  souper internal-solver-test lexer-test parser-test souper-check count-insts
+  souper2llvm souper-interpret)
+
+foreach(target ${SOUPER_LIBRARY_TARGETS} ${SOUPER_EXECUTABLE_TARGETS})
+  if(NOT USE_EXTERNAL_KLEE)
+    list(APPEND target kleeExpr)
+  endif()
+  set_target_properties(${target} PROPERTIES COMPILE_FLAGS "${LLVM_CXXFLAGS}")
+  target_include_directories(${target} PRIVATE "${LLVM_INCLUDEDIR}")
+endforeach()
+
+foreach(target extractor_tests inst_tests parser_tests interpreter_tests bulk_tests codegen_tests)
+  set_target_properties(${target} PROPERTIES COMPILE_FLAGS "${GTEST_CXXFLAGS} ${LLVM_CXXFLAGS}")
+  target_include_directories(${target} PRIVATE "${LLVM_INCLUDEDIR}" "${GTEST_INCLUDEDIR}")
+endforeach()
+
+# ============================================================================
+# Linking - Static Libraries (NO LLVM_LIBS to avoid CMake target errors)
+# ============================================================================
+
+if(NOT USE_EXTERNAL_KLEE)
+  # kleeExpr is built locally, doesn't need LLVM_LIBS
+endif()
+
+target_link_libraries(souperExtractor souperParser souperKVStore souperInfer souperInst kleeExpr souperCodegen)
+target_link_libraries(souperInfer souperExtractor ${Z3_LIBRARY})
+target_link_libraries(souperInst)
+target_link_libraries(souperKVStore ${HIREDIS_LIBRARY})
+target_link_libraries(souperParser souperInst ${ALIVE_LIBRARY})
+target_link_libraries(souperSMTLIB2)
+target_link_libraries(souperTool souperExtractor souperSMTLIB2)
+target_link_libraries(souperCodegen)
+
+# ============================================================================
+# Linking - Dynamic Libraries (need LLVM for final linking)
+# ============================================================================
+
+target_link_libraries(souperPass ${PASS_LDFLAGS} ${HIREDIS_LIBRARY} ${ALIVE_LIBRARY} ${Z3_LIBRARY})
+target_link_libraries(souperPassProfileAll ${PASS_LDFLAGS} ${HIREDIS_LIBRARY} ${ALIVE_LIBRARY} ${Z3_LIBRARY})
+
+# ============================================================================
+# Linking - Executables (need LLVM for final linking)
+# ============================================================================
+
+# Link libraries (without LLVM_LIBS)
+target_link_libraries(souper souperExtractor souperKVStore souperParser souperSMTLIB2 souperTool kleeExpr ${HIREDIS_LIBRARY} ${ALIVE_LIBRARY} ${Z3_LIBRARY})
+target_link_libraries(internal-solver-test souperSMTLIB2)
+target_link_libraries(lexer-test souperParser)
+target_link_libraries(parser-test souperParser)
+target_link_libraries(souper-check souperTool souperExtractor souperKVStore souperSMTLIB2 souperParser ${HIREDIS_LIBRARY} ${ALIVE_LIBRARY} ${Z3_LIBRARY})
+target_link_libraries(souper-interpret souperTool souperExtractor souperKVStore souperSMTLIB2 souperParser ${HIREDIS_LIBRARY} ${ALIVE_LIBRARY} ${Z3_LIBRARY})
+target_link_libraries(count-insts souperParser)
+target_link_libraries(souper2llvm souperParser souperCodegen)
+target_link_libraries(extractor_tests souperExtractor souperParser ${GTEST_LIBS} ${ALIVE_LIBRARY})
+target_link_libraries(inst_tests souperInfer souperPass souperInst souperExtractor ${GTEST_LIBS} ${ALIVE_LIBRARY})
+target_link_libraries(parser_tests souperParser ${GTEST_LIBS} ${ALIVE_LIBRARY})
+target_link_libraries(codegen_tests souperCodegen souperInst ${GTEST_LIBS} ${ALIVE_LIBRARY})
+target_link_libraries(interpreter_tests souperInfer souperInst ${GTEST_LIBS} ${ALIVE_LIBRARY})
+target_link_libraries(bulk_tests souperInfer souperInst ${GTEST_LIBS} ${ALIVE_LIBRARY} ${Z3_LIBRARY})
+
+# Link all executables and shared libraries to LLVM
+foreach(target souperPass souperPassProfileAll souper internal-solver-test lexer-test parser-test 
+               souper-check souper-interpret count-insts souper2llvm extractor_tests inst_tests 
+               parser_tests codegen_tests interpreter_tests bulk_tests)
+  target_link_libraries(${target} ${LLVM_LIBS})
+endforeach()
+
+
+# ============================================================================
+# Configuration Files
+# ============================================================================
 
 configure_file(
   ${CMAKE_SOURCE_DIR}/utils/gen-xfer-funcs/run_n.pl.in
@@ -372,51 +401,6 @@ configure_file(
   COPYONLY
 )
 
-foreach(target souper internal-solver-test lexer-test parser-test souper-check count-insts
-               souper2llvm souper-interpret
-               souperExtractor souperInfer souperInst souperKVStore souperParser
-               souperSMTLIB2 souperTool souperPass souperPassProfileAll kleeExpr
-               souperCodegen)
-  set_target_properties(${target} PROPERTIES COMPILE_FLAGS "${LLVM_CXXFLAGS}")
-  target_include_directories(${target} PRIVATE "${LLVM_INCLUDEDIR}")
-endforeach()
-foreach(target extractor_tests inst_tests parser_tests interpreter_tests bulk_tests codegen_tests)
-  set_target_properties(${target} PROPERTIES COMPILE_FLAGS "${GTEST_CXXFLAGS} ${LLVM_CXXFLAGS}")
-  target_include_directories(${target} PRIVATE "${LLVM_INCLUDEDIR}" "${GTEST_INCLUDEDIR}")
-endforeach()
-
-# static
-target_link_libraries(kleeExpr ${LLVM_LIBS} ${LLVM_LDFLAGS})
-target_link_libraries(souperExtractor souperParser souperKVStore souperInfer souperInst kleeExpr souperCodegen)
-target_link_libraries(souperInfer souperExtractor ${LLVM_LIBS} ${LLVM_LDFLAGS} ${Z3_LIBRARY})
-target_link_libraries(souperInst ${LLVM_LIBS} ${LLVM_LDFLAGS})
-target_link_libraries(souperKVStore ${HIREDIS_LIBRARY} ${LLVM_LIBS} ${LLVM_LDFLAGS})
-target_link_libraries(souperParser souperInst ${LLVM_LIBS} ${LLVM_LDFLAGS} ${ALIVE_LIBRARY})
-target_link_libraries(souperSMTLIB2 ${LLVM_LIBS} ${LLVM_LDFLAGS})
-target_link_libraries(souperTool souperExtractor souperSMTLIB2)
-target_link_libraries(souperCodegen ${LLVM_LIBS} ${LLVM_LDFLAGS})
-
-# dynamic
-target_link_libraries(souperCodegen ${PASS_LDFLAGS})
-target_link_libraries(souperPass ${PASS_LDFLAGS} ${HIREDIS_LIBRARY} ${ALIVE_LIBRARY} ${Z3_LIBRARY})
-target_link_libraries(souperPassProfileAll ${PASS_LDFLAGS} ${HIREDIS_LIBRARY} ${ALIVE_LIBRARY} ${Z3_LIBRARY})
-
-# executables
-target_link_libraries(souper souperExtractor souperKVStore souperParser souperSMTLIB2 souperTool kleeExpr ${HIREDIS_LIBRARY} ${ALIVE_LIBRARY} ${Z3_LIBRARY})
-target_link_libraries(internal-solver-test souperSMTLIB2)
-target_link_libraries(lexer-test souperParser)
-target_link_libraries(parser-test souperParser)
-target_link_libraries(souper-check souperTool souperExtractor souperKVStore souperSMTLIB2 souperParser ${HIREDIS_LIBRARY} ${ALIVE_LIBRARY} ${Z3_LIBRARY})
-target_link_libraries(souper-interpret souperTool souperExtractor souperKVStore souperSMTLIB2 souperParser ${HIREDIS_LIBRARY} ${ALIVE_LIBRARY} ${Z3_LIBRARY})
-target_link_libraries(count-insts souperParser)
-target_link_libraries(souper2llvm souperParser souperCodegen)
-target_link_libraries(extractor_tests souperExtractor souperParser ${GTEST_LIBS} ${ALIVE_LIBRARY})
-target_link_libraries(inst_tests souperInfer souperPass souperInst souperExtractor ${GTEST_LIBS} ${ALIVE_LIBRARY})
-target_link_libraries(parser_tests souperParser ${GTEST_LIBS} ${ALIVE_LIBRARY})
-target_link_libraries(codegen_tests souperCodegen souperInst ${GTEST_LIBS} ${ALIVE_LIBRARY})
-target_link_libraries(interpreter_tests souperInfer souperInst ${GTEST_LIBS} ${ALIVE_LIBRARY})
-target_link_libraries(bulk_tests souperInfer souperInst ${GTEST_LIBS} ${ALIVE_LIBRARY} ${Z3_LIBRARY})
-
 set(TEST_SYNTHESIS "ON" CACHE STRING "Enable additional, computationally intensive synthesis tests")
 set(TEST_LONG_DURATION_SYNTHESIS "" CACHE STRING "Enable long duration (> 10 min) synthesis tests")
 
@@ -435,20 +419,12 @@ configure_file(
   ${CMAKE_BINARY_DIR}/souper-check-gdb.py
 )
 
-add_custom_target(check
-  COMMAND ${CMAKE_BINARY_DIR}/run_lit
-  DEPENDS extractor_tests inst_tests parser-test parser_tests profileRuntime souper souper-check souper-interpret souperPass souper2llvm souperPassProfileAll count-insts interpreter_tests bulk_tests codegen_tests
-  USES_TERMINAL)
-
-# we want assertions even in release mode!
-string(REPLACE "-DNDEBUG" "" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
-
-add_library(profileRuntime STATIC
-  runtime/souperPassProfile.c)
+add_library(profileRuntime STATIC runtime/souperPassProfile.c)
 
 set(SOUPER_PASS ${CMAKE_BINARY_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}souperPass${CMAKE_SHARED_LIBRARY_SUFFIX})
 set(SOUPER_PASS_PROFILE_ALL ${CMAKE_BINARY_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}souperPassProfileAll${CMAKE_SHARED_LIBRARY_SUFFIX})
 set(PROFILE_LIBRARY ${CMAKE_BINARY_DIR}/${CMAKE_STATIC_LIBRARY_PREFIX}profileRuntime${CMAKE_STATIC_LIBRARY_SUFFIX})
+
 configure_file(${CMAKE_SOURCE_DIR}/utils/compare_pruning_output.in ${CMAKE_BINARY_DIR}/compare_pruning_output @ONLY)
 configure_file(${CMAKE_SOURCE_DIR}/utils/reduce.in ${CMAKE_BINARY_DIR}/reduce @ONLY)
 configure_file(${CMAKE_SOURCE_DIR}/utils/cache_dump.in ${CMAKE_BINARY_DIR}/cache_dump @ONLY)
@@ -462,5 +438,12 @@ configure_file(${CMAKE_SOURCE_DIR}/utils/redis-unix-socket.conf.in ${CMAKE_BINAR
 
 configure_file(${CMAKE_SOURCE_DIR}/utils/sclang.in ${CMAKE_BINARY_DIR}/sclang @ONLY)
 configure_file(${CMAKE_SOURCE_DIR}/utils/sclang.in ${CMAKE_BINARY_DIR}/sclang++ @ONLY)
+
+add_custom_target(check
+  COMMAND ${CMAKE_BINARY_DIR}/run_lit
+  DEPENDS extractor_tests inst_tests parser-test parser_tests profileRuntime souper souper-check souper-interpret souperPass souper2llvm souperPassProfileAll count-insts interpreter_tests bulk_tests codegen_tests
+  USES_TERMINAL)
+
+string(REPLACE "-DNDEBUG" "" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
 
 add_subdirectory(docs)
